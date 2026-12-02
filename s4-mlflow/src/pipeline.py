@@ -21,7 +21,6 @@ def pipeline():
             template={
                 "action": "serve",
                 "path": "{{inputs.parameters.model}}",
-                "model_name": "iris-classifier",
             },
             function="serve-mlflow-model",
             inputs={"model": A.get_parameter("model")},
