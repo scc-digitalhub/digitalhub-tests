@@ -7,7 +7,7 @@ from pathlib import Path
 import digitalhub as dh
 
 if typing.TYPE_CHECKING:
-    from digitalhub_runtime_container.entities.run._base.entity import RunContainerRun
+    from digitalhub.entities.run._base.entity import ServeRun
 
 sys.path.append(str(Path(__file__).resolve().parents[1]))
 from logging_utils import configure_logging
@@ -57,7 +57,7 @@ def main() -> None:
     )
 
     serve_func.refresh()
-    serve_run: RunContainerRun = serve_func.list_runs()[0]
+    serve_run: ServeRun = serve_func.list_runs()[0]
     time.sleep(20)  # wait for the service to be ready
     result = None
     try:

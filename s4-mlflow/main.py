@@ -9,9 +9,9 @@ from pathlib import Path
 import digitalhub as dh
 
 if typing.TYPE_CHECKING:
-    from digitalhub_runtime_modelserve.entities.model.mlflow.entity import ModelMlflow
-    from digitalhub_runtime_modelserve.entities.run.mlflowserve_serve_run.entity import (
-        RunMlflowserveServeRun,
+    from digitalhub.entities.model._base.entity import Model
+    from digitalhub_runtime_modelserve.entities.run.modelserve_run.entity import (
+        RunModelserveV2Run,
     )
 
 sys.path.append(str(Path(__file__).resolve().parents[1]))
@@ -86,8 +86,8 @@ def main() -> None:
         ]
     }
 
-    model: ModelMlflow = train_fn.list_runs()[0].output("model")
-    serve_run: RunMlflowserveServeRun = serve_func.list_runs()[0]
+    model: Model = train_fn.list_runs()[0].output("model")
+    serve_run: RunModelserveV2Run = serve_func.list_runs()[0]
     result = None
     try:
         result = serve_run.invoke(model_name=model.name, json=json_payload)

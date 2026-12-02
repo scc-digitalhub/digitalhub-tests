@@ -10,8 +10,8 @@ import digitalhub as dh
 import numpy as np
 
 if typing.TYPE_CHECKING:
-    from digitalhub_runtime_modelserve.entities.run.sklearnserve_run.entity import (
-        RunSklearnserveRun,
+    from digitalhub_runtime_modelserve.entities.run.modelserve_run.entity import (
+        RunModelserveV2Run,
     )
 
 sys.path.append(str(Path(__file__).resolve().parents[1]))
@@ -61,7 +61,7 @@ def main() -> None:
     )
 
     workflow = project.new_workflow(
-        name="ml-pipeline",
+        name="sklearn-pipeline",
         kind="hera",
         code_src=w_src,
         handler="pipeline",
@@ -84,7 +84,7 @@ def main() -> None:
         ]
     }
 
-    serve_run: RunSklearnserveRun = serve_func.list_runs()[0]
+    serve_run: RunModelserveV2Run = serve_func.list_runs()[0]
     result = None
     try:
         result = serve_run.invoke(json=json_payload)

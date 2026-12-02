@@ -9,7 +9,9 @@ from pathlib import Path
 import digitalhub as dh
 
 if typing.TYPE_CHECKING:
-    from digitalhub_runtime_python.entities.run._base.entity import RunPythonRun
+    from digitalhub_runtime_python.entities.run.python_serve.entity import (
+        RunPythonRunServe,
+    )
 
 sys.path.append(str(Path(__file__).resolve().parents[1]))
 from logging_utils import configure_logging
@@ -65,7 +67,7 @@ def main() -> None:
         init_function="init_context",
     )
     workflow = project.new_workflow(
-        name="pipeline",
+        name="etl-pipeline",
         kind="hera",
         code_src=w_src,
         handler="pipeline",
@@ -78,12 +80,11 @@ def main() -> None:
     )
 
     serve_func.refresh()
-    serve_run: RunPythonRun = serve_func.list_runs()[0]
-    svc_url = f"http://{serve_run.status.service['url']}/?page=5&size=10"
+    serve_run: RunPythonRunServe = serve_func.list_runs()[0]
     time.sleep(20)  # wait for the service to be ready
     result = None
     try:
-        result = serve_run.invoke(url=svc_url)
+        result = serve_run.invoke(params={"page": 5, "size": 10})
         result.raise_for_status()
         dh.delete_run(serve_run.key)
         logger.info("Request succeeded: %s", result.json())
