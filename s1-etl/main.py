@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import os
 import sys
-import time
 import typing
 from pathlib import Path
 
@@ -14,6 +13,7 @@ if typing.TYPE_CHECKING:
     )
 
 sys.path.append(str(Path(__file__).resolve().parents[1]))
+from checks import check_completed, invoke_service
 from logging_utils import configure_logging
 
 p_name = os.environ.get("PROJECT_NAME_TEST", "digitalhub-tests")
@@ -72,28 +72,23 @@ def main() -> None:
         code_src=w_src,
         handler="pipeline",
     )
-    workflow.run("build", wait=True)
-    workflow.run(
-        "pipeline",
-        parameters={"url": di.key},
-        wait=True,
+    check_completed(workflow.run("build", wait=True))
+    check_completed(
+        workflow.run(
+            "pipeline",
+            parameters={"url": di.key},
+            wait=True,
+        )
     )
 
     serve_func.refresh()
     serve_run: RunPythonRunServe = serve_func.list_runs()[0]
-    time.sleep(20)  # wait for the service to be ready
-    result = None
     try:
-        result = serve_run.invoke(params={"page": 5, "size": 10})
-        result.raise_for_status()
+        result = invoke_service(serve_run, params={"page": 5, "size": 10})
+    finally:
         dh.delete_run(serve_run.key)
-        logger.info("Request succeeded: %s", result.json())
-    except Exception:
-        logger.exception("Request failed")
-        if result is not None:
-            logger.info("Response content: %s", result.text)
-        dh.delete_run(serve_run.key)
-        raise
+    logger.info("Response %s: %s", result.status_code, result.text)
+    result.raise_for_status()
 
 
 if __name__ == "__main__":

@@ -11,6 +11,7 @@ export PROJECT_NAME_TEST="${PROJECT_NAME_TEST:-digitalhub-tests}"
 
 if [ -z "$1" ]; then
     echo "No test folder specified - executing all tests..."
+    STATUS=0
     for TEST_FOLDER in $(ls -d s*/ | tr -d '/'); do
         MAIN_FILE="/app/${TEST_FOLDER}/main.py"
         if [ -f "$MAIN_FILE" ]; then
@@ -18,11 +19,14 @@ if [ -z "$1" ]; then
             echo "Executing tests in ${TEST_FOLDER}..."
             echo "========================================"
             cd "/app/${TEST_FOLDER}"
-            python main.py || echo "Warning: ${TEST_FOLDER} failed"
+            if ! python main.py; then
+                echo "Error: ${TEST_FOLDER} failed"
+                STATUS=1
+            fi
             cd /app
         fi
     done
-    exit 0
+    exit "$STATUS"
 fi
 
 TEST_FOLDER="$1"

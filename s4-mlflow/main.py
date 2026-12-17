@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import os
 import sys
-import time
 import typing
 from pathlib import Path
 
@@ -15,6 +14,7 @@ if typing.TYPE_CHECKING:
     )
 
 sys.path.append(str(Path(__file__).resolve().parents[1]))
+from checks import check_completed, invoke_service
 from logging_utils import configure_logging
 
 p_name = os.environ.get("PROJECT_NAME_TEST", "digitalhub-tests")
@@ -58,10 +58,8 @@ def main() -> None:
         handler="pipeline",
     )
 
-    workflow.run("build", wait=True)
-    workflow.run("pipeline", wait=True)
-
-    time.sleep(45)  # wait for the service to be ready
+    check_completed(workflow.run("build", wait=True))
+    check_completed(workflow.run("pipeline", wait=True))
 
     data = [
         [5.1, 3.5, 1.4, 0.2],
@@ -88,18 +86,12 @@ def main() -> None:
 
     model: Model = train_fn.list_runs()[0].output("model")
     serve_run: RunModelserveV2Run = serve_func.list_runs()[0]
-    result = None
     try:
-        result = serve_run.invoke(model_name=model.name, json=json_payload)
-        result.raise_for_status()
+        result = invoke_service(serve_run, model_name=model.name, json=json_payload)
+    finally:
         dh.delete_run(serve_run.key)
-        logger.info("Request succeeded: %s", result.json())
-    except Exception:
-        logger.exception("Request failed")
-        if result is not None:
-            logger.info("Response content: %s", result.text)
-        dh.delete_run(serve_run.key)
-        raise
+    logger.info("Response %s: %s", result.status_code, result.text)
+    result.raise_for_status()
 
 
 if __name__ == "__main__":

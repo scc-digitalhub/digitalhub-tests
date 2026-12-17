@@ -1,7 +1,11 @@
 import os
+import sys
 from pathlib import Path
 
 import digitalhub as dh
+
+sys.path.append(str(Path(__file__).resolve().parents[1]))
+from checks import check_completed
 
 p_name = os.environ.get("PROJECT_NAME_TEST", "digitalhub-tests")
 BASE_DIR = (Path(__file__).parent).relative_to(Path.cwd())
@@ -46,11 +50,13 @@ def main() -> None:
         handler="pipeline",
     )
 
-    workflow.run("build", wait=True)
-    workflow.run(
-        "pipeline",
-        parameters={"employees": di.key},
-        wait=True,
+    check_completed(workflow.run("build", wait=True))
+    check_completed(
+        workflow.run(
+            "pipeline",
+            parameters={"employees": di.key},
+            wait=True,
+        )
     )
 
 

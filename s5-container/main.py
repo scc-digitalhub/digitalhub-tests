@@ -1,6 +1,5 @@
 import os
 import sys
-import time
 import typing
 from pathlib import Path
 
@@ -10,6 +9,7 @@ if typing.TYPE_CHECKING:
     from digitalhub.entities.run._base.entity import ServeRun
 
 sys.path.append(str(Path(__file__).resolve().parents[1]))
+from checks import check_completed, invoke_service
 from logging_utils import configure_logging
 
 p_name = os.environ.get("PROJECT_NAME_TEST", "digitalhub-tests")
@@ -50,27 +50,22 @@ def main() -> None:
         handler="pipeline",
     )
 
-    workflow.run("build", wait=True)
-    workflow.run(
-        "pipeline",
-        wait=True,
+    check_completed(workflow.run("build", wait=True))
+    check_completed(
+        workflow.run(
+            "pipeline",
+            wait=True,
+        )
     )
 
     serve_func.refresh()
     serve_run: ServeRun = serve_func.list_runs()[0]
-    time.sleep(20)  # wait for the service to be ready
-    result = None
     try:
-        result = serve_run.invoke()
-        result.raise_for_status()
+        result = invoke_service(serve_run)
+    finally:
         dh.delete_run(serve_run.key)
-        logger.info("Request succeeded: %s", result.text)
-    except Exception:
-        logger.exception("Request failed")
-        if result is not None:
-            logger.info("Response content: %s", result.text)
-        dh.delete_run(serve_run.key)
-        raise
+    logger.info("Response %s: %s", result.status_code, result.text)
+    result.raise_for_status()
 
 
 if __name__ == "__main__":
