@@ -9,7 +9,7 @@ from sklearn.model_selection import train_test_split
 from sklearn.svm import SVC
 
 
-@handler(outputs=["dataset"])
+@handler(outputs=["breast-cancer-dataset"])
 def data_generator():
     """
     A function which generates the breast cancer dataset from scikit-learn

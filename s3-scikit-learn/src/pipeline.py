@@ -15,7 +15,7 @@ def pipeline():
         A = step(
             template={"action": "job"},
             function="prepare-data",
-            outputs=["dataset"],
+            outputs=["breast-cancer-dataset"],
         )
         B = step(
             template={
@@ -23,7 +23,7 @@ def pipeline():
                 "inputs": {"di": "{{inputs.parameters.di}}"},
             },
             function="train-classifier",
-            inputs={"di": A.get_parameter("dataset")},
+            inputs={"di": A.get_parameter("breast-cancer-dataset")},
         )
         C = step(template={"action": "serve"}, function="serve-classifier")
         [A0, B0] >> A >> B >> C

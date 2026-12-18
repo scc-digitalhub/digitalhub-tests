@@ -5,7 +5,8 @@ A scenario is a folder sN-name with a main.py and a groups file that lists its g
 per line. Without targets every scenario runs except the gpu ones. The crud scenarios run
 first, one at a time, because they delete and recreate the shared project; the others run in
 parallel, or one at a time with --sequential. Each scenario runs from its own folder, and
-every line it prints starts with its name.
+every line it prints starts with its name. At the end a summary lists each scenario with its
+result and duration, and the last line printed by each failed one.
 
 In a terminal or in Jupyter the results are green or red, and so are the ERROR lines of the
 scenarios; FORCE_COLOR=1 forces colors elsewhere and NO_COLOR=1 turns them off.
@@ -21,6 +22,7 @@ import sys
 import threading
 import time
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -79,6 +81,18 @@ def colors_wanted(env: Mapping[str, str], is_tty: bool) -> bool:
     return bool(env.get("FORCE_COLOR")) or is_tty or "JPY_PARENT_PID" in env
 
 
+@dataclass
+class Result:
+    passed: bool
+    seconds: float
+    last_line: str
+
+
+def duration(seconds: float) -> str:
+    minutes, rest = divmod(round(seconds), 60)
+    return f"{minutes}m{rest:02d}s"
+
+
 class Output:
     """Prints whole lines from several threads, in color when wanted."""
 
@@ -93,8 +107,8 @@ class Output:
             )
 
 
-def run_scenario(name: str, running: list[subprocess.Popen], output: Output) -> bool:
-    """Run one scenario, print its output with its name in front, and tell whether it passed."""
+def run_scenario(name: str, running: list[subprocess.Popen], output: Output) -> Result:
+    """Run one scenario and print its output with its name in front."""
     start = time.monotonic()
     output.print(f"[{name}] START {time.strftime('%H:%M:%S')}")
     proc = subprocess.Popen(
@@ -107,16 +121,46 @@ def run_scenario(name: str, running: list[subprocess.Popen], output: Output) -> 
         errors="replace",
     )
     running.append(proc)
+    last_line = ""
     for line in proc.stdout:
         output.print(f"[{name}] {line.rstrip()}", RED if ERROR_LINE.match(line) else "")
-    passed = proc.wait() == 0
-    minutes, seconds = divmod(round(time.monotonic() - start), 60)
+        last_line = line.strip() or last_line
+    result = Result(proc.wait() == 0, time.monotonic() - start, last_line)
     output.print(
-        f"[{name}] {'OK' if passed else 'FAILED'} {time.strftime('%H:%M:%S')} "
-        f"({minutes}m{seconds:02d}s)",
-        GREEN if passed else RED,
+        f"[{name}] {'OK' if result.passed else 'FAILED'} {time.strftime('%H:%M:%S')} "
+        f"({duration(result.seconds)})",
+        GREEN if result.passed else RED,
     )
-    return passed
+    return result
+
+
+def print_summary(
+    output: Output,
+    scenarios: dict[str, list[str]],
+    results: dict[str, Result],
+    seconds: float,
+) -> None:
+    """One row per scenario with groups, result and duration, and why each failed one failed."""
+    project = os.environ["PROJECT_NAME_TEST"]
+    output.print(
+        f"== Summary: project {project}, {len(results)} scenarios in {duration(seconds)} =="
+    )
+    name_width = max(len(name) for name in results)
+    groups_width = max(len(",".join(scenarios[name])) for name in results)
+    for name, result in results.items():
+        output.print(
+            f"{name:<{name_width}}  {','.join(scenarios[name]):<{groups_width}}  "
+            f"{'OK' if result.passed else 'FAILED':<6}  {duration(result.seconds)}",
+            GREEN if result.passed else RED,
+        )
+        if not result.passed and result.last_line:
+            output.print(f"{'':<{name_width}}  {result.last_line}")
+    failed = [name for name, result in results.items() if not result.passed]
+    totals = f"{len(results) - len(failed)} OK, {len(failed)} FAILED"
+    if failed:
+        output.print(f"== {totals}: {', '.join(failed)} ==", RED)
+    else:
+        output.print(f"== {totals} ==", GREEN)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -144,7 +188,8 @@ def main(argv: list[str] | None = None) -> int:
     first = [name for name in selected if FIRST_GROUP in scenarios[name]]
     rest = [name for name in selected if name not in first]
 
-    results: dict[str, bool] = {}
+    results: dict[str, Result] = {}
+    start = time.monotonic()
     running: list[subprocess.Popen] = []
     output = Output(colors_wanted(os.environ, sys.stdout.isatty()))
     try:
@@ -172,13 +217,9 @@ def main(argv: list[str] | None = None) -> int:
         print("Interrupted", flush=True)
         return 130
 
-    failed = [name for name in selected if not results.get(name)]
-    summary = f"{len(selected) - len(failed)} OK, {len(failed)} FAILED"
-    if failed:
-        output.print(f"== {summary}: {', '.join(failed)} ==", RED)
-    else:
-        output.print(f"== {summary} ==", GREEN)
-    return 1 if failed else 0
+    ordered = {name: results[name] for name in selected}
+    print_summary(output, scenarios, ordered, time.monotonic() - start)
+    return 0 if all(result.passed for result in ordered.values()) else 1
 
 
 if __name__ == "__main__":
