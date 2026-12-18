@@ -14,6 +14,8 @@ from pathlib import Path
 import digitalhub as dh
 from digitalhub.entities.project._base.entity import Project
 
+from checks import wait_deleted
+
 PROJECT_NAME_TEST = os.environ.get("PROJECT_NAME_TEST", "digitalhub-tests")
 PROJECT_DICTS = [
     {
@@ -32,174 +34,168 @@ PROJECT_DICTS = [
     },
 ]
 
-func = {
-    "name": "test-function",
-    "kind": "python",
-    "code": "def main(): return 'test'",
-    "handler": "main",
-    "python_version": "PYTHON3_10",
-    "embedded": True,
+EMBEDDED_ENTITIES = {
+    "functions": {
+        "name": "test-function",
+        "kind": "python",
+        "code": "def main(): return 'test'",
+        "handler": "main",
+        "python_version": "PYTHON3_10",
+        "embedded": True,
+    },
+    "artifacts": {
+        "name": "test-artifact",
+        "kind": "artifact",
+        "path": "./test.csv",
+        "embedded": True,
+    },
+    "models": {
+        "name": "test-model",
+        "kind": "mlflow",
+        "path": "./model",
+        "embedded": True,
+    },
+    "dataitems": {
+        "name": "test-dataitem",
+        "kind": "table",
+        "path": "./test.csv",
+        "embedded": True,
+    },
 }
-artf = {
-    "name": "test-artifact",
-    "kind": "artifact",
-    "path": "./test.csv",
-    "embedded": True,
-}
-modl = {
-    "name": "test-model",
-    "kind": "mlflow",
-    "path": "./model",
-    "embedded": True,
-}
-data = {
-    "name": "test-dataitem",
-    "kind": "table",
-    "path": "./test.csv",
-    "embedded": True,
-}
+
+SEARCH_TIMEOUT = 120
+SEARCH_INTERVAL = 2
 
 
 class TestProjectCRUD:
-    def __init__(self, _: Project):
-        # Note: This class doesn't use the passed project
-        # since it creates/tests its own projects
-        existing_projects = {project.name for project in dh.list_projects()}
-        for i in range(2):
-            project_name = f"{PROJECT_NAME_TEST}-{i + 1}"
-            if project_name in existing_projects:
-                dh.delete_project(project_name)
-                time.sleep(4)
+    def __init__(self, project: Project):
+        self.project = project
+
+    def _delete(self, *projects: Project) -> None:
+        for p in projects:
+            dh.delete_project(p.name)
+        wait_deleted(*projects)
+
+    def cleanup(self) -> None:
+        """Delete the test projects that a failed test left behind."""
+        names = {d["name"] for d in PROJECT_DICTS}
+        self._delete(*(p for p in dh.list_projects() if p.name in names))
 
     def test_create_delete(self):
-        """Test creation and deletion via different methods."""
-
-        for i in PROJECT_DICTS:
-            # Test module-level create + delete
-            p = dh.new_project(**i)
+        """Create with new and get_or_create, and delete."""
+        for d in PROJECT_DICTS:
+            p = dh.new_project(**d)
             assert isinstance(p, Project)
-            assert p.name == i["name"]
-            dh.delete_project(p.name)
-            time.sleep(4)
+            assert p.name == d["name"]
+            self._delete(p)
 
-            # Test get_or_create
-            p = dh.get_or_create_project(**i)
+            p = dh.get_or_create_project(**d)
             assert isinstance(p, Project)
-            assert p.name == i["name"]
-            dh.delete_project(p.name)
-            time.sleep(4)
+            assert p.name == d["name"]
+            assert dh.get_or_create_project(**d).id == p.id
+            self._delete(p)
 
     def test_get_list(self):
-        """Test get and list operations."""
+        """Get each project and find it in the list."""
+        projects = [dh.new_project(**d) for d in PROJECT_DICTS]
 
-        # Create multiple projects
-        projects = []
-        for i in PROJECT_DICTS:
-            p = dh.new_project(**i)
-            projects.append(p)
-
-        # Test get
         for proj in projects:
             p = dh.get_project(proj.name)
             assert isinstance(p, Project)
             assert p.name == proj.name
 
-        # Cleanup
-        for proj in projects:
-            dh.delete_project(proj.name)
-            time.sleep(4)
+        listed = {p.name for p in dh.list_projects()}
+        assert {p.name for p in projects} <= listed
+
+        self._delete(*projects)
 
     def test_update_refresh(self):
-        """Test update and refresh operations."""
+        """Update from dh and from the entity; refresh after an update elsewhere."""
+        p = dh.new_project(**PROJECT_DICTS[0])
 
-        proj_dict = PROJECT_DICTS[0]
-        p = dh.new_project(**proj_dict)
-
-        # Update description via entity
         p.metadata.description = "Updated description"
         p = dh.update_project(p)
         assert p.metadata.description == "Updated description"
+        assert dh.get_project(p.name).metadata.description == "Updated description"
 
-        # Test refresh
-        p2 = dh.get_project(p.name)
-        assert p2.metadata.description == "Updated description"
-
-        # Test save method
         p.metadata.description = "Another update"
         p.update()
         assert p.metadata.description == "Another update"
 
-        # Test refresh method
         p2 = dh.get_project(p.name)
         p2.metadata.description = "Yet another update"
         p2.update()
-
         p.refresh()
         assert p.metadata.description == "Yet another update"
 
-        # Cleanup
-        dh.delete_project(p.name)
-        time.sleep(4)
+        self._delete(p)
 
     def test_export_import(self):
-        """Test export and import operations."""
+        """Export a project with embedded entities, delete it and import it back."""
+        p = dh.new_project(**PROJECT_DICTS[0])
+        p.new_function(**EMBEDDED_ENTITIES["functions"])
+        p.new_artifact(**EMBEDDED_ENTITIES["artifacts"])
+        p.new_model(**EMBEDDED_ENTITIES["models"])
+        p.new_dataitem(**EMBEDDED_ENTITIES["dataitems"])
 
-        proj_dict = PROJECT_DICTS[0]
-        p = dh.new_project(**proj_dict)
-
-        # Create some entities in the project
-        p.new_artifact(**artf)
-        p.new_function(**func)
-
-        # Export project
         export_path = p.export()
         assert Path(export_path).exists()
+        self._delete(p)
 
-        # Delete project
-        dh.delete_project(p.name)
-        time.sleep(4)
-
-        # Import project back
         p2 = dh.import_project(export_path, reset_id=False)
         assert isinstance(p2, Project)
         assert p2.name == p.name
+        assert [f.name for f in p2.list_functions()] == ["test-function"]
+        assert [a.name for a in p2.list_artifacts()] == ["test-artifact"]
+        assert [m.name for m in p2.list_models()] == ["test-model"]
+        assert [d.name for d in p2.list_dataitems()] == ["test-dataitem"]
 
-        # Verify entities are imported
-        artifacts = p2.list_artifacts()
-        assert len(artifacts) == 1
-        assert artifacts[0].name == "test-artifact"
-
-        functions = p2.list_functions()
-        assert len(functions) == 1
-        assert functions[0].name == "test-function"
-
-        # Cleanup
-        dh.delete_project(p2.name)
-        time.sleep(4)
+        self._delete(p2)
         Path(export_path).unlink(missing_ok=True)
 
     def test_load(self):
-        """Test load operation."""
-
-        proj_dict = PROJECT_DICTS[1]
-        p = dh.new_project(**proj_dict)
-
-        # Export to file
+        """Load an exported project over the stored one and after its deletion."""
+        d = PROJECT_DICTS[1]
+        p = dh.new_project(**d)
         export_path = p.export()
 
-        # Modify description in memory
-        p.metadata.description = "Modified in memory"
+        p.metadata.description = "changed"
+        p.update()
+        loaded = dh.load_project(export_path)
+        assert isinstance(loaded, Project)
+        assert loaded.name == p.name
+        assert dh.get_project(p.name).metadata.description == d["description"]
 
-        # Load from file (should update backend)
-        p2 = dh.load_project(export_path)
-        assert isinstance(p2, Project)
-        assert p2.name == p.name
+        self._delete(p)
+        loaded = dh.load_project(export_path)
+        assert dh.get_project(loaded.name).metadata.description == d["description"]
 
-        # Get fresh instance to verify load updated backend
-        p3 = dh.get_project(p.name)
-        assert p3.metadata.description == proj_dict.get("description", "")
-
-        # Cleanup
-        dh.delete_project(p.name)
-        time.sleep(4)
+        self._delete(loaded)
         Path(export_path).unlink(missing_ok=True)
+
+    def test_search(self):
+        """Find an artifact of the shared project with the search of Core."""
+        art = self.project.new_artifact(
+            name="test-search",
+            kind="artifact",
+            path="s3://bucket/search.csv",
+            description="searched by the CRUD tests",
+        )
+
+        deadline = time.monotonic() + SEARCH_TIMEOUT
+        while True:
+            found, _ = dh.search_entity(
+                self.project.name, entity_types=["artifact"], name=art.name
+            )
+            if art.id in [e.id for e in found] or time.monotonic() > deadline:
+                break
+            time.sleep(SEARCH_INTERVAL)
+        assert art.id in [e.id for e in found]
+
+        found, _ = self.project.search_entity(
+            entity_types=["artifact"], description="searched by the CRUD tests"
+        )
+        assert art.id in [e.id for e in found]
+
+        dh.delete_artifact(art.key, cascade=False)
+        wait_deleted(art)

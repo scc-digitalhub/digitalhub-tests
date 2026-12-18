@@ -7,36 +7,31 @@ Unit tests for the entity Run
 
 from __future__ import annotations
 
-import time
 import typing
 from pathlib import Path
 
 import digitalhub as dh
+from cleanup import delete_executables
 from digitalhub.entities.run._base.entity import Run
 
+from checks import wait_deleted
+
 if typing.TYPE_CHECKING:
-    from digitalhub.entities.function._base.entity import Function
     from digitalhub.entities.project._base.entity import Project
+    from digitalhub.entities.task._base.entity import Task
 
-
-RUN_DICTS = [
-    {
-        "run_kind": "python+job:run",
-    }
-]
+JOB_RUN_KIND = "python+job:run"
 
 
 class TestRunCRUD:
     def __init__(self, project: Project):
         self.project = project
 
-    def _cleanup_runs(self) -> None:
-        for obj in self.project.list_runs():
-            dh.delete_run(obj.key)
-            time.sleep(4)
+    def cleanup(self) -> None:
+        delete_executables(self.project)
 
-    def _get_function(self) -> Function:
-        return dh.new_function(
+    def _new_task(self, action: str = "job") -> Task:
+        function = dh.new_function(
             project=self.project.name,
             name="run-function",
             kind="python",
@@ -44,159 +39,108 @@ class TestRunCRUD:
             handler="handler",
             python_version="PYTHON3_12",
         )
+        return function.new_task(action=action)
+
+    def _delete(self, *runs: Run) -> None:
+        for run in runs:
+            dh.delete_run(run.key)
+        wait_deleted(*runs)
 
     def test_create_delete(self):
-        """Test creation and deletion via different methods."""
-        self._cleanup_runs()
-        f = self._get_function()
+        """Create runs of a job and a build task; delete by key and by id."""
+        for action in ("job", "build"):
+            task = self._new_task(action)
+            run_kind = f"python+{action}:run"
 
-        for action in ["job", "build"]:
-            task = f.new_task(action=action)
+            run = task.run(run_kind=run_kind)
+            assert isinstance(run, Run)
+            assert run.kind == run_kind
+            dh.delete_run(run.key)
+            wait_deleted(run)
 
-            run_dict = RUN_DICTS[0].copy()
-            run_dict["run_kind"] = f"python+{action}:run"
+            run = task.run(run_kind=run_kind)
+            dh.delete_run(run.id, project=self.project.name, entity_id=run.id)
+            wait_deleted(run)
 
-            r = task.run(**run_dict)
-            time.sleep(4)
-            assert isinstance(r, Run)
-            assert r.kind == f"python+{action}:run"
-            dh.delete_run(r.key)
-            time.sleep(4)
-
-            r = task.run(**RUN_DICTS[0])
-            time.sleep(4)
-            dh.delete_run(r.id, project=self.project.name, entity_id=r.id)
-            time.sleep(4)
-
-            f.delete_task(action=action)
-
-        dh.delete_function(f.key)
-        time.sleep(4)
-        self._cleanup_runs()
         assert dh.list_runs(self.project.name) == []
 
     def test_list(self):
-        """Test listing runs."""
-        self._cleanup_runs()
-        f = self._get_function()
-        task = f.new_task(action="job")
-
+        """List from dh and from the project."""
+        task = self._new_task()
         assert dh.list_runs(self.project.name) == []
+        created = sorted(task.run(run_kind=JOB_RUN_KIND).id for _ in range(3))
 
-        for _ in range(3):
-            task.run(**RUN_DICTS[0])
+        listed = dh.list_runs(self.project.name)
+        assert all(isinstance(run, Run) for run in listed)
+        assert sorted(run.id for run in listed) == created
+        assert sorted(run.id for run in self.project.list_runs()) == created
 
-        l_obj = dh.list_runs(self.project.name)
-        assert isinstance(l_obj, list)
-        assert len(l_obj) == 3
-        for i in l_obj:
-            assert isinstance(i, Run)
-
-        time.sleep(4)
-        for obj in l_obj:
-            dh.delete_run(obj.key)
-            time.sleep(4)
-
-        f.delete_task(action="job")
-        dh.delete_function(f.key)
-        time.sleep(4)
-        self._cleanup_runs()
-        assert len(dh.list_runs(self.project.name)) == 0
+        self._delete(*listed)
+        assert dh.list_runs(self.project.name) == []
 
     def test_get(self):
-        """Test getting runs by different identifiers."""
-        self._cleanup_runs()
-        f = self._get_function()
-        task = f.new_task(action="job")
+        """Get by key from dh and from the project."""
+        task = self._new_task()
+        runs = [task.run(run_kind=JOB_RUN_KIND) for _ in range(2)]
+        for run in runs:
+            for got in (dh.get_run(run.key), self.project.get_run(run.key)):
+                assert isinstance(got, Run)
+                assert got.id == run.id
 
-        for _ in range(2):
-            o1 = task.run(**RUN_DICTS[0])
-            assert isinstance(o1, Run)
-
-            o2 = dh.get_run(o1.key)
-            assert isinstance(o2, Run)
-            assert o1.id == o2.id
-
-            o3 = self.project.get_run(o1.key)
-            assert isinstance(o3, Run)
-            assert o1.id == o3.id
-
-        l_obj = dh.list_runs(self.project.name)
-
-        time.sleep(4)
-        for obj in l_obj:
-            dh.delete_run(obj.key)
-            time.sleep(4)
-
-        f.delete_task(action="job")
-        time.sleep(4)
-
-        dh.delete_function(f.key)
-        time.sleep(4)
-        self._cleanup_runs()
-        assert dh.list_runs(self.project.name) == []
+        self._delete(*runs)
 
     def test_update_refresh(self):
-        """Test update and refresh operations."""
-        self._cleanup_runs()
-        f = self._get_function()
-        task = f.new_task(action="job")
-        assert dh.list_runs(self.project.name) == []
+        """Update from dh and the project; refresh after an update elsewhere."""
+        run = self._new_task().run(run_kind=JOB_RUN_KIND)
 
-        run = task.run(**RUN_DICTS[0])
-        time.sleep(4)
+        run.metadata.description = "updated by dh"
+        assert dh.update_run(run).metadata.description == "updated by dh"
+
+        run.metadata.description = "updated by the project"
+        updated = self.project.update_run(run)
+        assert updated.metadata.description == "updated by the project"
+
+        stored = dh.get_run(run.key)
+        stored.metadata.description = "updated elsewhere"
+        stored.update()
         run.refresh()
+        assert run.metadata.description == "updated elsewhere"
 
-        description = "Test update"
-        run.metadata.description = description
-        updated = dh.update_run(run)
-        assert updated.metadata.description == description
-
-        updated_project = self.project.update_run(run)
-        assert updated_project.metadata.description == description
-
-        refreshed = dh.get_run(run.key)
-        assert refreshed.metadata.description == description
-
-        run.refresh()
-        assert run.metadata.description == description
-
-        dh.delete_run(run.key)
-        time.sleep(4)
-        f.delete_task(action="job")
-        dh.delete_function(f.key)
-        time.sleep(4)
-        self._cleanup_runs()
+        self._delete(run)
 
     def test_import_load(self):
-        """Test import/load functionality."""
-        self._cleanup_runs()
-        f = self._get_function()
-        task = f.new_task(action="job")
+        """Import an exported run, then load it over the stored one and after its deletion."""
+        run = self._new_task().run(run_kind=JOB_RUN_KIND)
+        file = Path(run.export())
+        assert file.exists()
+        self._delete(run)
 
-        run = task.run(**RUN_DICTS[0])
-        time.sleep(4)
-
-        export_path = run.export()
-        assert Path(export_path).exists()
-
-        dh.delete_run(run.key)
-        time.sleep(4)
-        assert len(dh.list_runs(self.project.name)) == 0
-
-        imported = dh.import_run(file=export_path)
+        imported = dh.import_run(file=str(file))
         assert isinstance(imported, Run)
-        assert imported.kind == "python+job:run"
+        assert imported.kind == JOB_RUN_KIND
 
-        loaded = dh.load_run(export_path)
+        loaded = dh.load_run(str(file))
         assert isinstance(loaded, Run)
-        assert loaded.kind == "python+job:run"
+        assert loaded.id == imported.id
 
-        dh.delete_run(loaded.key)
-        time.sleep(4)
-        self._cleanup_runs()
-        Path(export_path).unlink()
+        self._delete(loaded)
+        loaded = dh.load_run(str(file))
+        assert loaded.id == imported.id
 
-        f.delete_task(action="job")
-        dh.delete_function(f.key)
-        time.sleep(4)
+        self._delete(loaded)
+        file.unlink()
+
+    def test_extensions(self):
+        """Add an autoscaler extension to a run, find it on the stored run and delete it."""
+        run = self._new_task().run(run_kind=JOB_RUN_KIND)
+
+        extension = run.add_extension("autoscaler", auto_stop=3600)
+        assert extension.kind == "autoscaler"
+        run.refresh()
+        assert [e.id for e in run.extensions] == [extension.id]
+
+        run.delete_extension(extension.id)
+        run.refresh()
+        assert run.extensions == []
+
+        self._delete(run)

@@ -2,12 +2,11 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 """
-Unit tests for the entity Artifact
+Unit tests for the log and register functions of artifacts, dataitems and models
 """
 
 from __future__ import annotations
 
-import time
 import typing
 from pathlib import Path
 
@@ -15,300 +14,234 @@ import digitalhub as dh
 import pandas as pd
 import polars as pl
 
+from checks import wait_deleted
+
 if typing.TYPE_CHECKING:
+    from collections.abc import Callable
+
     from digitalhub.entities.project._base.entity import Project
+
+DATA_DIR = Path(__file__).parent / "data"
 
 
 class TestLogCRUD:
     def __init__(self, project: Project):
         self.project = project
-        self.path = str(Path(__file__).parent / "data" / "sample.csv")
+        self.path = str(DATA_DIR / "sample.csv")
         self.dfpl = pl.read_csv(self.path)
         self.dfpd = pd.read_csv(self.path)
-        self.cr_path = str(
-            Path(__file__).parent / "data" / "croissant" / "metadata.json"
-        )
-        self.entity_names = {
-            "artifact": "test-artifact",
-            "dataitem": "test-dataitem",
-            "table": "test-table",
-            "croissant": "test-croissant",
-            "model": "test-model",
-            "mlflow": "test-mlflow",
-            "sklearn": "test-sklearn",
-            "huggingface": "test-huggingface",
-            "tvm-ir": "test-tvm-ir",
-            "tvm-so": "test-tvm-so",
-        }
+        self.cr_path = str(DATA_DIR / "croissant" / "metadata.json")
 
-    def _cleanup_entities(self):
-        cleanup_steps = [
-            (
-                ("artifact",),
-                self.project.list_artifacts,
-                self.project.delete_artifact,
-            ),
-            (
-                ("dataitem", "table", "croissant"),
-                self.project.list_dataitems,
-                self.project.delete_dataitem,
-            ),
-            (
-                ("model", "mlflow", "sklearn", "huggingface", "tvm-ir", "tvm-so"),
-                self.project.list_models,
-                self.project.delete_model,
-            ),
-        ]
-        for kinds, list_fn, delete_fn in cleanup_steps:
-            existing_names = {entity.name for entity in list_fn()}
-            for kind in kinds:
-                name = self.entity_names[kind]
-                if name in existing_names:
-                    delete_fn(name, delete_all_versions=True, cascade=False)
-                    time.sleep(4)
+    def cleanup(self) -> None:
+        """Delete every version of the artifacts, dataitems and models of the project."""
+        artifacts = dh.list_artifacts(self.project.name, versions="all")
+        for obj in artifacts:
+            dh.delete_artifact(obj.key, cascade=False)
+        dataitems = dh.list_dataitems(self.project.name, versions="all")
+        for obj in dataitems:
+            dh.delete_dataitem(obj.key, cascade=False)
+        models = dh.list_models(self.project.name, versions="all")
+        for obj in models:
+            dh.delete_model(obj.key, cascade=False)
+        wait_deleted(*artifacts, *dataitems, *models)
+
+    def _check_and_delete(
+        self,
+        name: str,
+        get_versions_fn: Callable,
+        delete_fn: Callable,
+        expected_versions: int,
+    ) -> None:
+        versions = get_versions_fn(name, project=self.project.name)
+        assert len(versions) == expected_versions
+        delete_fn(name, delete_all_versions=True, cascade=False)
+        wait_deleted(*versions)
 
     def test_log_methods(self):
-        """Test all log methods for different entities."""
-
-        self._cleanup_entities()
-
-        common_artifact_kwargs = {
+        """Log from dh and from the project with each log function."""
+        artifact_kwargs = {
             "source": self.path,
             "description": "Test artifact",
             "labels": ["test", "artifact"],
         }
-        common_dataitem_kwargs = {
+        dataitem_kwargs = {
             "description": "Test dataitem",
             "labels": ["test", "dataitem"],
         }
-        common_model_kwargs = {
+        model_kwargs = {
             "source": self.path,
             "description": "Test model",
             "labels": ["test", "model"],
         }
 
+        artifact = (dh.get_artifact_versions, self.project.delete_artifact)
+        dataitem = (dh.get_dataitem_versions, self.project.delete_dataitem)
+        model = (dh.get_model_versions, self.project.delete_model)
         log_methods = [
             (
                 "artifact",
                 dh.log_artifact,
                 self.project.log_artifact,
-                dh.get_artifact_versions,
-                self.project.delete_artifact,
-                [common_artifact_kwargs, common_artifact_kwargs],
-                4,
+                artifact,
+                [artifact_kwargs] * 2,
             ),
             (
                 "table",
                 dh.log_table,
                 self.project.log_table,
-                dh.get_dataitem_versions,
-                self.project.delete_dataitem,
+                dataitem,
                 [
-                    {"source": self.path, **common_dataitem_kwargs},
-                    {"data": self.dfpl, **common_dataitem_kwargs},
-                    {"data": self.dfpd, **common_dataitem_kwargs},
+                    {"source": self.path, **dataitem_kwargs},
+                    {"data": self.dfpl, **dataitem_kwargs},
+                    {"data": self.dfpd, **dataitem_kwargs},
                 ],
-                6,
             ),
             (
                 "dataitem",
                 dh.log_dataitem,
                 self.project.log_dataitem,
-                dh.get_dataitem_versions,
-                self.project.delete_dataitem,
-                [{"source": self.path, **common_dataitem_kwargs}],
-                2,
+                dataitem,
+                [{"source": self.path, **dataitem_kwargs}],
             ),
             (
                 "croissant",
                 dh.log_croissant,
                 self.project.log_croissant,
-                dh.get_dataitem_versions,
-                self.project.delete_dataitem,
-                [{"source": self.cr_path, **common_dataitem_kwargs}],
-                2,
+                dataitem,
+                [{"source": self.cr_path, **dataitem_kwargs}],
             ),
-            (
-                "model",
-                dh.log_model,
-                self.project.log_model,
-                dh.get_model_versions,
-                self.project.delete_model,
-                [common_model_kwargs, common_model_kwargs],
-                4,
-            ),
+            ("model", dh.log_model, self.project.log_model, model, [model_kwargs] * 2),
             (
                 "sklearn",
                 dh.log_sklearn,
                 self.project.log_sklearn,
-                dh.get_model_versions,
-                self.project.delete_model,
-                [common_model_kwargs],
-                2,
+                model,
+                [model_kwargs],
             ),
-            (
-                "mlflow",
-                dh.log_mlflow,
-                self.project.log_mlflow,
-                dh.get_model_versions,
-                self.project.delete_model,
-                [common_model_kwargs],
-                2,
-            ),
+            ("mlflow", dh.log_mlflow, self.project.log_mlflow, model, [model_kwargs]),
+            ("onnx", dh.log_onnx, self.project.log_onnx, model, [model_kwargs]),
+            ("tflite", dh.log_tflite, self.project.log_tflite, model, [model_kwargs]),
+            ("tvm-ir", dh.log_tvm_ir, self.project.log_tvm_ir, model, [model_kwargs]),
+            ("tvm-so", dh.log_tvm_so, self.project.log_tvm_so, model, [model_kwargs]),
         ]
 
-        for (
-            entity_type,
-            log_fn,
-            project_log_fn,
-            get_versions_fn,
-            delete_fn,
-            kwargs_list,
-            expected_versions,
-        ) in log_methods:
-            name = self.entity_names[entity_type]
+        for kind, log_fn, project_log_fn, entity, kwargs_list in log_methods:
+            name = f"test-{kind}"
             for kwargs in kwargs_list:
                 log_fn(self.project.name, name=name, **kwargs)
                 project_log_fn(name=name, **kwargs)
-            assert (
-                len(get_versions_fn(name, project=self.project.name))
-                == expected_versions
-            )
-            delete_fn(name, delete_all_versions=True, cascade=False)
-        time.sleep(4)
+            self._check_and_delete(name, *entity, 2 * len(kwargs_list))
 
     def test_register_methods(self):
-        """Test all register methods for different entities."""
-        self._cleanup_entities()
-
+        """Register from dh and from the project with each register function."""
+        artifact = (dh.get_artifact_versions, self.project.delete_artifact)
+        dataitem = (dh.get_dataitem_versions, self.project.delete_dataitem)
+        model = (dh.get_model_versions, self.project.delete_model)
         register_methods = [
             (
                 "artifact",
                 dh.register_artifact,
                 self.project.register_artifact,
-                dh.get_artifact_versions,
-                self.project.delete_artifact,
+                artifact,
                 self.path,
-                {},
             ),
             (
                 "dataitem",
                 dh.register_dataitem,
                 self.project.register_dataitem,
-                dh.get_dataitem_versions,
-                self.project.delete_dataitem,
+                dataitem,
                 self.path,
-                {},
             ),
             (
                 "table",
                 dh.register_table,
                 self.project.register_table,
-                dh.get_dataitem_versions,
-                self.project.delete_dataitem,
+                dataitem,
                 self.path,
-                {},
             ),
             (
                 "croissant",
                 dh.register_croissant,
                 self.project.register_croissant,
-                dh.get_dataitem_versions,
-                self.project.delete_dataitem,
+                dataitem,
                 self.cr_path,
-                {},
             ),
-            (
-                "model",
-                dh.register_model,
-                self.project.register_model,
-                dh.get_model_versions,
-                self.project.delete_model,
-                self.path,
-                {},
-            ),
+            ("model", dh.register_model, self.project.register_model, model, self.path),
             (
                 "mlflow",
                 dh.register_mlflow,
                 self.project.register_mlflow,
-                dh.get_model_versions,
-                self.project.delete_model,
+                model,
                 self.path,
-                {},
             ),
             (
                 "sklearn",
                 dh.register_sklearn,
                 self.project.register_sklearn,
-                dh.get_model_versions,
-                self.project.delete_model,
+                model,
                 self.path,
-                {},
             ),
             (
                 "huggingface",
                 dh.register_huggingface,
                 self.project.register_huggingface,
-                dh.get_model_versions,
-                self.project.delete_model,
+                model,
                 "hf://myorg/textclassifier",
-                {},
+            ),
+            ("onnx", dh.register_onnx, self.project.register_onnx, model, self.path),
+            (
+                "tflite",
+                dh.register_tflite,
+                self.project.register_tflite,
+                model,
+                self.path,
             ),
             (
                 "tvm-ir",
                 dh.register_tvm_ir,
                 self.project.register_tvm_ir,
-                dh.get_model_versions,
-                self.project.delete_model,
+                model,
                 self.path,
-                {},
             ),
             (
                 "tvm-so",
                 dh.register_tvm_so,
                 self.project.register_tvm_so,
-                dh.get_model_versions,
-                self.project.delete_model,
+                model,
                 self.path,
-                {},
+            ),
+            (
+                "ollama",
+                dh.register_ollama,
+                self.project.register_ollama,
+                model,
+                "ollama://llama3:latest",
             ),
         ]
 
-        for (
-            entity_type,
-            register_fn,
-            project_register_fn,
-            get_versions_fn,
-            delete_fn,
-            source,
-            kwargs,
-        ) in register_methods:
-            name = self.entity_names[entity_type]
-            register_fn(self.project.name, source=source, name=name, **kwargs)
-            project_register_fn(source=source, name=name, **kwargs)
-            assert len(get_versions_fn(name, project=self.project.name)) == 2
-            delete_fn(name, delete_all_versions=True, cascade=False)
-            time.sleep(4)
+        for kind, register_fn, project_register_fn, entity, source in register_methods:
+            name = f"test-{kind}"
+            register_fn(self.project.name, source=source, name=name)
+            project_register_fn(source=source, name=name)
+            self._check_and_delete(name, *entity, 2)
 
     def test_drop_existing(self):
-        """Test overwrite functionality for log methods."""
-        self._cleanup_entities()
-
+        """Log twice, then log with drop_existing: the two versions go and one stays."""
         entities = [
             (
-                self.entity_names["dataitem"],
+                "test-dataitem",
                 self.project.log_dataitem,
                 dh.get_dataitem_versions,
                 self.project.delete_dataitem,
             ),
             (
-                self.entity_names["artifact"],
+                "test-artifact",
                 self.project.log_artifact,
                 dh.get_artifact_versions,
                 self.project.delete_artifact,
             ),
             (
-                self.entity_names["model"],
+                "test-model",
                 self.project.log_model,
                 dh.get_model_versions,
                 self.project.delete_model,
@@ -318,8 +251,8 @@ class TestLogCRUD:
         for name, log_fn, get_versions_fn, delete_fn in entities:
             log_fn(source=self.path, name=name)
             log_fn(source=self.path, name=name)
-            assert len(get_versions_fn(name, project=self.project.name)) == 2
+            dropped = get_versions_fn(name, project=self.project.name)
+            assert len(dropped) == 2
             log_fn(source=self.path, name=name, drop_existing=True)
-            assert len(get_versions_fn(name, project=self.project.name)) == 1
-            delete_fn(name, delete_all_versions=True, cascade=False)
-            time.sleep(4)
+            wait_deleted(*dropped)
+            self._check_and_delete(name, get_versions_fn, delete_fn, 1)

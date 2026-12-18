@@ -7,27 +7,30 @@ Unit tests for the entity Task
 
 from __future__ import annotations
 
-import time
 import typing
+from pathlib import Path
 
 import digitalhub as dh
+from cleanup import delete_executables
 from digitalhub.entities.task._base.entity import Task
+
+from checks import wait_deleted
 
 if typing.TYPE_CHECKING:
     from digitalhub.entities.function._base.entity import Function
     from digitalhub.entities.project._base.entity import Project
+
+ACTIONS = ("job", "serve")
 
 
 class TestTaskCRUD:
     def __init__(self, project: Project):
         self.project = project
 
-    def _cleanup_tasks(self) -> None:
-        for obj in self.project.list_tasks():
-            dh.delete_task(obj.key)
-            time.sleep(4)
+    def cleanup(self) -> None:
+        delete_executables(self.project)
 
-    def _get_function(self) -> Function:
+    def _new_function(self) -> Function:
         return dh.new_function(
             project=self.project.name,
             name="task-function",
@@ -36,77 +39,81 @@ class TestTaskCRUD:
         )
 
     def test_create_delete(self):
-        """Test creation and deletion via different methods."""
-        self._cleanup_tasks()
-        f = self._get_function()
+        """Create from the function for each action; delete by key and through the function."""
+        function = self._new_function()
 
-        for action in ["job", "serve"]:
-            t = f.new_task(action=action)
-            assert isinstance(t, Task)
-            assert t.kind == f"container+{action}"
-            assert t.spec.function == f._get_executable_string()
-            time.sleep(4)
-            dh.delete_task(t.key)
-            time.sleep(4)
+        for action in ACTIONS:
+            task = function.new_task(action=action)
+            assert isinstance(task, Task)
+            assert task.kind == f"container+{action}"
+            assert task.spec.function == function._get_executable_string()
+            dh.delete_task(task.key)
+            wait_deleted(task)
 
-            t = f.new_task(action=action)
-            time.sleep(4)
-            dh.delete_task(t.key)
-            time.sleep(4)
+            task = function.new_task(action=action)
+            function.delete_task(action=action)
+            wait_deleted(task)
 
-        dh.delete_function(f.key)
-        time.sleep(4)
-        self._cleanup_tasks()
         assert dh.list_tasks(self.project.name) == []
 
     def test_list(self):
-        """Test listing tasks."""
-        self._cleanup_tasks()
-        f = self._get_function()
-
+        """List from dh, the project and the function."""
+        function = self._new_function()
         assert dh.list_tasks(self.project.name) == []
+        created = sorted(function.new_task(action=action).id for action in ACTIONS)
 
-        for action in ["job", "serve"]:
-            f.new_task(action=action)
+        listed = dh.list_tasks(self.project.name)
+        assert all(isinstance(task, Task) for task in listed)
+        assert sorted(task.id for task in listed) == created
+        assert sorted(task.id for task in self.project.list_tasks()) == created
+        assert sorted(task.id for task in function.list_tasks()) == created
 
-        l_obj = dh.list_tasks(self.project.name)
-        assert isinstance(l_obj, list)
-        assert len(l_obj) == 2
-        for i in l_obj:
-            assert isinstance(i, Task)
-
-        for obj in l_obj:
-            dh.delete_task(obj.key)
-            time.sleep(4)
-
-        dh.delete_function(f.key)
-        time.sleep(4)
-        self._cleanup_tasks()
+        for task in listed:
+            dh.delete_task(task.key)
+        wait_deleted(*listed)
         assert dh.list_tasks(self.project.name) == []
 
     def test_get(self):
-        """Test getting tasks by different identifiers."""
-        self._cleanup_tasks()
-        f = self._get_function()
+        """Get by name, by key and through the function."""
+        function = self._new_function()
 
-        for action in ["job", "serve"]:
-            o1 = f.new_task(action=action)
-            assert isinstance(o1, Task)
+        tasks = []
+        for action in ACTIONS:
+            task = function.new_task(action=action)
+            tasks.append(task)
+            for got in (
+                dh.get_task(task.name, project=self.project.name),
+                dh.get_task(task.key),
+                function.get_task(action),
+            ):
+                assert isinstance(got, Task)
+                assert got.id == task.id
 
-            o2 = dh.get_task(o1.name, project=self.project.name)
-            assert isinstance(o2, Task)
-            assert o1.id == o2.id
+        for task in tasks:
+            dh.delete_task(task.key)
+        wait_deleted(*tasks)
 
-            o3 = dh.get_task(o1.key)
-            assert isinstance(o3, Task)
-            assert o1.id == o3.id
+    def test_import_load(self):
+        """Import an exported task, then load it over the stored one and after its deletion."""
+        task = self._new_function().new_task(action="job")
+        file = Path(task.export())
+        assert file.exists()
+        dh.delete_task(task.key)
+        wait_deleted(task)
 
-        l_obj = dh.list_tasks(self.project.name)
-        for obj in l_obj:
-            dh.delete_task(obj.key)
-            time.sleep(4)
+        imported = dh.import_task(file=str(file))
+        assert isinstance(imported, Task)
+        assert imported.kind == task.kind
 
-        dh.delete_function(f.key)
-        time.sleep(4)
-        self._cleanup_tasks()
-        assert dh.list_tasks(self.project.name) == []
+        loaded = dh.load_task(str(file))
+        assert isinstance(loaded, Task)
+        assert loaded.id == imported.id
+
+        dh.delete_task(loaded.key)
+        wait_deleted(loaded)
+        loaded = dh.load_task(str(file))
+        assert loaded.id == imported.id
+
+        dh.delete_task(loaded.key)
+        wait_deleted(loaded)
+        file.unlink()

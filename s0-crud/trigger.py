@@ -7,16 +7,19 @@ Unit tests for the entity Trigger
 
 from __future__ import annotations
 
-import time
 import typing
 from pathlib import Path
 
 import digitalhub as dh
+from cleanup import delete_executables
 from digitalhub.entities.trigger._base.entity import Trigger
+
+from checks import wait_deleted
 
 if typing.TYPE_CHECKING:
     from digitalhub.entities.function._base.entity import Function
     from digitalhub.entities.project._base.entity import Project
+    from digitalhub.entities.task._base.entity import Task
 
 
 TRIGGER_DICTS = [
@@ -42,14 +45,12 @@ TRIGGER_DICTS = [
 class TestTriggerCRUD:
     def __init__(self, project: Project):
         self.project = project
-        names = {i["name"] for i in TRIGGER_DICTS}
-        for trigger in self.project.list_triggers():
-            if trigger.name in names:
-                dh.delete_trigger(trigger.key)
-                time.sleep(5)
 
-    def _get_function(self) -> Function:
-        return dh.new_function(
+    def cleanup(self) -> None:
+        delete_executables(self.project)
+
+    def _new_function(self) -> tuple[Function, Task]:
+        function = dh.new_function(
             project=self.project.name,
             name="trigger-function",
             kind="python",
@@ -57,174 +58,124 @@ class TestTriggerCRUD:
             handler="handler",
             python_version="PYTHON3_12",
         )
+        return function, function.new_task(action="job")
+
+    def _new(self, function: Function, task: Task, d: dict, **kwargs) -> Trigger:
+        trigger = dh.new_trigger(
+            project=self.project.name,
+            task=task._get_task_string(),
+            function=function._get_executable_string(),
+            **d,
+            **kwargs,
+        )
+        assert isinstance(trigger, Trigger)
+        assert trigger.name == d["name"]
+        assert trigger.kind == d["kind"]
+        return trigger
+
+    def _delete(self, *triggers: Trigger) -> None:
+        for trigger in triggers:
+            dh.delete_trigger(trigger.key)
+        wait_deleted(*triggers)
 
     def test_create_delete(self):
-        """Test creation and deletion via different methods."""
-        f = self._get_function()
-        task = f.new_task(action="job")
+        """Create from dh, with task and function given by key, and from the function; delete by key and by name and id."""
+        function, task = self._new_function()
 
-        for i in TRIGGER_DICTS:
-            # Test module-level create + delete by key
-            t = dh.new_trigger(
-                project=self.project.name,
-                task=task._get_task_string(),
-                function=f._get_executable_string(),
-                **i,
+        for d in TRIGGER_DICTS:
+            trigger = self._new(function, task, d)
+            dh.delete_trigger(trigger.key)
+            wait_deleted(trigger)
+
+            trigger = dh.new_trigger(
+                project=self.project.name, task=task.key, function=function.key, **d
             )
-            assert isinstance(t, Trigger)
-            assert t.name == i["name"]
-            assert t.kind == i["kind"]
-            dh.delete_trigger(t.key)
-            time.sleep(5)
-
-            # Test module-level create + delete by name and id
-            t = dh.new_trigger(
-                project=self.project.name,
-                task=task.key,
-                function=f.key,
-                **i,
+            dh.delete_trigger(
+                trigger.name, project=self.project.name, entity_id=trigger.id
             )
-            dh.delete_trigger(t.name, project=self.project.name, entity_id=t.id)
-            time.sleep(5)
+            wait_deleted(trigger)
 
-            # Test function-level create + delete
-            t = f.trigger(action="job", **i)
-            dh.delete_trigger(t.key)
-            time.sleep(5)
+            trigger = function.trigger(action="job", **d)
+            assert isinstance(trigger, Trigger)
+            self._delete(trigger)
 
-        dh.delete_function(f.key)
-        time.sleep(5)
         assert dh.list_triggers(self.project.name) == []
 
     def test_list(self):
-        """Test listing triggers."""
-        f = self._get_function()
-        task = f.new_task(action="job")
-
+        """List from dh and from the function."""
+        function, task = self._new_function()
         assert dh.list_triggers(self.project.name) == []
+        created = sorted(self._new(function, task, d).id for d in TRIGGER_DICTS)
 
-        for i in TRIGGER_DICTS:
-            dh.new_trigger(
-                project=self.project.name,
-                task=task.key,
-                function=f.key,
-                **i,
-            )
+        listed = dh.list_triggers(self.project.name)
+        assert all(isinstance(trigger, Trigger) for trigger in listed)
+        assert sorted(trigger.id for trigger in listed) == created
+        assert sorted(trigger.id for trigger in function.list_triggers()) == created
 
-        l_obj = dh.list_triggers(self.project.name)
-        assert isinstance(l_obj, list)
-        assert len(l_obj) == len(TRIGGER_DICTS)
-        for i in l_obj:
-            assert isinstance(i, Trigger)
-
-        for obj in l_obj:
-            dh.delete_trigger(obj.key)
-            time.sleep(5)
-
-        dh.delete_function(f.key)
-        time.sleep(5)
-        assert len(dh.list_triggers(self.project.name)) == 0
+        self._delete(*listed)
+        assert dh.list_triggers(self.project.name) == []
 
     def test_get(self):
-        """Test getting triggers by different identifiers."""
-        f = self._get_function()
-        task = f.new_task(action="job")
+        """Get by name and id, by key and through the function."""
+        function, task = self._new_function()
 
-        for i in TRIGGER_DICTS:
-            o1 = dh.new_trigger(
-                project=self.project.name,
-                task=task._get_task_string(),
-                function=f._get_executable_string(),
-                **i,
-            )
-            assert isinstance(o1, Trigger)
+        triggers = []
+        for d in TRIGGER_DICTS:
+            trigger = self._new(function, task, d)
+            triggers.append(trigger)
+            for got in (
+                dh.get_trigger(
+                    trigger.name, project=self.project.name, entity_id=trigger.id
+                ),
+                dh.get_trigger(trigger.key),
+                function.get_trigger(trigger.key),
+            ):
+                assert isinstance(got, Trigger)
+                assert got.id == trigger.id
 
-            # Get by name and id
-            o2 = dh.get_trigger(o1.name, project=self.project.name, entity_id=o1.id)
-            assert isinstance(o2, Trigger)
-            assert o1.id == o2.id
-
-            # Get by key
-            o3 = dh.get_trigger(o1.key)
-            assert isinstance(o3, Trigger)
-            assert o1.id == o3.id
-
-        l_obj = dh.list_triggers(self.project.name)
-        for obj in l_obj:
-            dh.delete_trigger(obj.key)
-            time.sleep(5)
-
-        dh.delete_function(f.key)
-        time.sleep(5)
-        assert dh.list_triggers(self.project.name) == []
+        self._delete(*triggers)
 
     def test_update_refresh(self):
-        """Test update and refresh operations."""
-        f = self._get_function()
-        task = f.new_task(action="job")
-        assert dh.list_triggers(self.project.name) == []
+        """Update from the entity; refresh after an update elsewhere."""
+        function, task = self._new_function()
+        trigger = self._new(function, task, TRIGGER_DICTS[0])
 
-        # Create trigger
-        trigger = dh.new_trigger(
-            project=self.project.name,
-            task=task._get_task_string(),
-            function=f._get_executable_string(),
-            **TRIGGER_DICTS[0],
-        )
-
-        trigger.refresh()
-        # Update description
-        desc = "Updated description"
-        trigger.metadata.description = desc
+        trigger.metadata.description = "updated by the entity"
         trigger.update()
+        stored = dh.get_trigger(trigger.key)
+        assert stored.metadata.description == "updated by the entity"
 
-        # Verify update
-        refreshed = dh.get_trigger(trigger.key)
-        assert refreshed.metadata.description == desc
-
-        # Test refresh method
+        stored.metadata.description = "updated elsewhere"
+        stored.update()
         trigger.refresh()
-        assert trigger.metadata.description == desc
+        assert trigger.metadata.description == "updated elsewhere"
 
-        # Cleanup
-        dh.delete_trigger(trigger.key)
-        time.sleep(5)
-        dh.delete_function(f.key)
-        time.sleep(5)
+        self._delete(trigger)
 
-    def test_import_export(self):
-        """Test import/export functionality."""
-        f = self._get_function()
-        task = f.new_task(action="job")
+    def test_import_load(self):
+        """Import an exported trigger, then load it over the stored one and after its deletion."""
+        function, task = self._new_function()
+        trigger = self._new(function, task, TRIGGER_DICTS[0], description="exported")
+        file = Path(trigger.export())
+        assert file.exists()
+        self._delete(trigger)
 
-        # Create trigger
-        name = TRIGGER_DICTS[0]["name"]
-        kind = TRIGGER_DICTS[0]["kind"]
-        description = "Test export"
-        trigger = dh.new_trigger(
-            project=self.project.name,
-            task=task._get_task_string(),
-            function=f._get_executable_string(),
-            **TRIGGER_DICTS[0],
-            description=description,
-        )
-
-        export_path = trigger.export()
-        assert Path(export_path).exists()
-
-        dh.delete_trigger(trigger.key)
-        time.sleep(5)
-        assert len(dh.list_triggers(self.project.name)) == 0
-
-        imported = dh.import_trigger(file=export_path)
+        imported = dh.import_trigger(file=str(file))
         assert isinstance(imported, Trigger)
-        assert imported.name == name
-        assert imported.kind == kind
-        assert imported.metadata.description == description
+        assert imported.name == trigger.name
+        assert imported.kind == trigger.kind
+        assert imported.metadata.description == "exported"
 
-        dh.delete_trigger(imported.key)
-        time.sleep(5)
-        Path(export_path).unlink()
+        imported.metadata.description = "changed"
+        imported.update()
+        loaded = dh.load_trigger(str(file))
+        assert isinstance(loaded, Trigger)
+        assert loaded.id == imported.id
+        assert dh.get_trigger(loaded.key).metadata.description == "exported"
 
-        dh.delete_function(f.key)
-        time.sleep(5)
+        self._delete(loaded)
+        loaded = dh.load_trigger(str(file))
+        assert loaded.id == imported.id
+
+        self._delete(loaded)
+        file.unlink()
