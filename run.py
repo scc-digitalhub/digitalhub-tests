@@ -6,6 +6,9 @@ per line. Without targets every scenario runs except the gpu ones. The crud scen
 first, one at a time, because they delete and recreate the shared project; the others run in
 parallel, or one at a time with --sequential. Each scenario runs from its own folder, and
 every line it prints starts with its name.
+
+In a terminal or in Jupyter the results are green or red, and so are the ERROR lines of the
+scenarios; FORCE_COLOR=1 forces colors elsewhere and NO_COLOR=1 turns them off.
 """
 
 from __future__ import annotations
@@ -17,6 +20,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Mapping
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -24,6 +28,8 @@ FIRST_GROUP = "crud"
 EXCLUDED_BY_DEFAULT = {"gpu"}
 DEFAULT_PROJECT = "digitalhub-tests"
 SCENARIO_NAME = re.compile(r"s(\d+)-")
+ERROR_LINE = re.compile(r"\S+ \S+ (ERROR|CRITICAL) ")
+GREEN, RED, RESET = "\x1b[32m", "\x1b[31m", "\x1b[0m"
 
 
 def discover(root: Path) -> dict[str, list[str]]:
@@ -66,17 +72,31 @@ def select(scenarios: dict[str, list[str]], targets: list[str]) -> list[str]:
     ]
 
 
-def log(lock: threading.Lock, name: str, message: str) -> None:
-    with lock:
-        print(f"[{name}] {message}", flush=True)
+def colors_wanted(env: Mapping[str, str], is_tty: bool) -> bool:
+    """Colors in a terminal or in Jupyter, unless NO_COLOR; FORCE_COLOR forces them."""
+    if env.get("NO_COLOR"):
+        return False
+    return bool(env.get("FORCE_COLOR")) or is_tty or "JPY_PARENT_PID" in env
 
 
-def run_scenario(
-    name: str, running: list[subprocess.Popen], lock: threading.Lock
-) -> bool:
+class Output:
+    """Prints whole lines from several threads, in color when wanted."""
+
+    def __init__(self, colors: bool) -> None:
+        self.colors = colors
+        self.lock = threading.Lock()
+
+    def print(self, text: str, color: str = "") -> None:
+        with self.lock:
+            print(
+                f"{color}{text}{RESET}" if color and self.colors else text, flush=True
+            )
+
+
+def run_scenario(name: str, running: list[subprocess.Popen], output: Output) -> bool:
     """Run one scenario, print its output with its name in front, and tell whether it passed."""
     start = time.monotonic()
-    log(lock, name, f"START {time.strftime('%H:%M:%S')}")
+    output.print(f"[{name}] START {time.strftime('%H:%M:%S')}")
     proc = subprocess.Popen(
         [sys.executable, "main.py"],
         cwd=ROOT / name,
@@ -88,13 +108,13 @@ def run_scenario(
     )
     running.append(proc)
     for line in proc.stdout:
-        log(lock, name, line.rstrip("\n"))
+        output.print(f"[{name}] {line.rstrip()}", RED if ERROR_LINE.match(line) else "")
     passed = proc.wait() == 0
     minutes, seconds = divmod(round(time.monotonic() - start), 60)
-    log(
-        lock,
-        name,
-        f"{'OK' if passed else 'FAILED'} {time.strftime('%H:%M:%S')} ({minutes}m{seconds:02d}s)",
+    output.print(
+        f"[{name}] {'OK' if passed else 'FAILED'} {time.strftime('%H:%M:%S')} "
+        f"({minutes}m{seconds:02d}s)",
+        GREEN if passed else RED,
     )
     return passed
 
@@ -126,15 +146,15 @@ def main(argv: list[str] | None = None) -> int:
 
     results: dict[str, bool] = {}
     running: list[subprocess.Popen] = []
-    lock = threading.Lock()
+    output = Output(colors_wanted(os.environ, sys.stdout.isatty()))
     try:
         for name in first + (rest if args.sequential else []):
-            results[name] = run_scenario(name, running, lock)
+            results[name] = run_scenario(name, running, output)
         if not args.sequential:
             threads = [
                 threading.Thread(
                     target=lambda name=name: results.__setitem__(
-                        name, run_scenario(name, running, lock)
+                        name, run_scenario(name, running, output)
                     ),
                     daemon=True,
                 )
@@ -154,10 +174,10 @@ def main(argv: list[str] | None = None) -> int:
 
     failed = [name for name in selected if not results.get(name)]
     summary = f"{len(selected) - len(failed)} OK, {len(failed)} FAILED"
-    print(
-        f"== {summary}: {', '.join(failed)} ==" if failed else f"== {summary} ==",
-        flush=True,
-    )
+    if failed:
+        output.print(f"== {summary}: {', '.join(failed)} ==", RED)
+    else:
+        output.print(f"== {summary} ==", GREEN)
     return 1 if failed else 0
 
 
