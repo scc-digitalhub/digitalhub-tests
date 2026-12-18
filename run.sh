@@ -1,23 +1,11 @@
 #!/bin/bash
-set -e
+# Run test scenarios in parallel, by group or folder; without targets all but the gpu group.
+# Usage: ./run.sh PROJECT_NAME_TEST [groups or folders...]
 
-if [ "$#" -ne 1 ]; then
-    echo "Usage: $0 PROJECT_NAME_TEST" >&2
+if [ "$#" -lt 1 ]; then
+    echo "Usage: $0 PROJECT_NAME_TEST [groups or folders...]" >&2
     exit 1
 fi
 
 cd "$(dirname "$0")"
-export PROJECT_NAME_TEST="$1"
-
-pids=()
-for test_folder in s1-etl s2-dbt s3-scikit-learn s4-mlflow s5-container s6-data-validation s7-croissant s8-custom-ml-model s9-flower-fl s10-ray-mnist-training s11-lightning-hydra-template; do
-    python "$test_folder/main.py" &
-    pids+=("$!")
-done
-
-status=0
-for pid in "${pids[@]}"; do
-    wait "$pid" || status=1
-done
-
-exit "$status"
+exec python run.py --project "$1" "${@:2}"
